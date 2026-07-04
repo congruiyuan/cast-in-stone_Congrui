@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>磨石成憶 · 讲出你的故事 / Tell Your Story</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --fg:rgba(238,233,224,.94);
+    --ink:rgba(238,233,224,1);
+    --muted:rgba(238,233,224,.46);
+    --line:rgba(238,233,224,.14);
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden}
+  body{background:#000;color:var(--fg);font-family:var(--sans);-webkit-font-smoothing:antialiased;}
+
+  /* 9:16 画框,按高度铺满,宽度自适应,黑色信箱边 */
+  #frame{position:fixed;inset:0;display:flex;justify-content:center;align-items:center;background:#000;}
+  #stage-wrap{position:relative;aspect-ratio:9/16;height:min(100vh,177.78vw);max-width:100vw;}
+  canvas#stage{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+  .ui{position:absolute;inset:0;z-index:10;pointer-events:none}
+
+  /* 左上:标题 + 状态 */
+  .titleblock{position:absolute;top:5.2%;left:6.4%;}
+  .title{font-size:clamp(15px,2.1vh,22px);font-weight:600;color:var(--ink);letter-spacing:.01em;}
+  .sub{margin-top:.45em;font-size:clamp(11px,1.45vh,15px);color:var(--muted);line-height:1.6;}
+  .status{display:flex;align-items:center;gap:9px;margin-top:1.2em;
+          font-size:clamp(11px,1.45vh,15px);color:var(--muted);}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);transition:.3s}
+  .status.live .dot{background:#9aa873;box-shadow:0 0 14px #9aa873}
+  .status.blocked .dot{background:#b86b58;box-shadow:0 0 14px #b86b58}
+  .status.live{color:var(--fg)}
+
+  /* 底部操作件(极简,可按 H 隐藏) */
+  .dock{position:absolute;left:50%;bottom:3.6%;transform:translateX(-50%);
+        display:flex;flex-direction:column;align-items:center;gap:11px;
+        pointer-events:none;transition:opacity .4s;}
+  .ui.hide-dock .dock{opacity:0;pointer-events:none}
+  .row{display:flex;align-items:center;gap:13px;pointer-events:auto}
+  .mic{width:58px;height:58px;border-radius:50%;background:rgba(238,233,224,.04);
+       border:1px solid var(--line);display:grid;place-items:center;cursor:pointer;color:var(--fg);
+       backdrop-filter:blur(8px);transition:transform .2s,border-color .3s,background .3s;position:relative;}
+  .mic:hover{transform:translateY(-1px);border-color:rgba(238,233,224,.3)}
+  .mic:active{transform:scale(.96)}
+  .mic svg{width:24px;height:24px}
+  .mic.live{border-color:#9aa873;color:#b9c690;background:rgba(154,168,115,.08)}
+  .mic.live::before{content:"";position:absolute;inset:-1px;border-radius:50%;
+       border:1px solid #9aa873;animation:pulse 1.8s ease-out infinite;}
+  @keyframes pulse{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.7);opacity:0}}
+  .clear{width:38px;height:38px;border-radius:50%;background:rgba(238,233,224,.03);border:1px solid var(--line);
+       display:grid;place-items:center;cursor:pointer;color:var(--muted);transition:.2s;}
+  .clear:hover{color:var(--fg);border-color:rgba(238,233,224,.3)}
+  .clear svg{width:16px;height:16px}
+  .typer{display:flex;width:100%;max-width:360px;pointer-events:auto}
+  .typer input{flex:1;background:rgba(238,233,224,.03);border:1px solid var(--line);border-radius:999px;
+       padding:8px 16px;color:var(--fg);font-family:var(--sans);font-size:13px;outline:none;text-align:center;transition:border-color .2s;}
+  .typer input::placeholder{color:var(--muted)}
+  .typer input:focus{border-color:rgba(238,233,224,.32)}
+  .hint{font-size:11.5px;color:var(--muted);text-align:center;letter-spacing:.02em}
+  .done{pointer-events:auto;display:none;border:1px solid rgba(238,233,224,.32);
+        background:rgba(238,233,224,.05);color:var(--fg);font-family:var(--sans);
+        font-size:13px;letter-spacing:.04em;padding:9px 20px;border-radius:999px;cursor:pointer;
+        transition:.2s;backdrop-filter:blur(8px);}
+  .done.show{display:inline-block}
+  .done:hover{border-color:rgba(238,233,224,.6);background:rgba(238,233,224,.1)}
+  #fade{position:fixed;inset:0;background:#000;z-index:50;pointer-events:none;opacity:1;transition:opacity .8s ease;}
+</style>
+</head>
+<body>
+  <!-- 本地体验:用 Chrome 并允许麦克风;离线展览请把 Anton 字体下成本地文件。
+       H 隐藏/显示操作件。 -->
+  <div id="frame">
+    <div id="stage-wrap">
+      <canvas id="stage"></canvas>
+      <div class="ui" id="ui">
+        <div class="titleblock">
+          <div class="title">Tell Your Story</div>
+          <div class="sub">讲出你的故事,说出来,让它落下、碎成石</div>
+          <div class="status" id="status"><span class="dot"></span><span id="statusText">轻触麦克风开始</span></div>
+        </div>
+
+        <div class="dock">
+          <div class="row">
+            <button class="mic" id="mic" aria-label="开始 / 停止说话">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/>
+              </svg>
+            </button>
+            <button class="clear" id="clear" aria-label="清空堆积">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+              </svg>
+            </button>
+          </div>
+          <div class="typer"><input id="typed" type="text" placeholder="也可以在这里打字,回车让它落下…" autocomplete="off" spellcheck="false"></div>
+          <button class="done" id="done">讲完了,开始制作 →</button>
+          <div class="hint" id="hint">点击麦克风,用英语说话 · 建议 Chrome 并允许麦克风</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="fade"></div>
+
+<script>
+(() => {
+  "use strict";
+  const cv = document.getElementById('stage');
+  const ctx = cv.getContext('2d');
+
+  // ===== 固定 9:16 逻辑坐标 =====
+  const W = 810, H = 1440, FM = 34;
+  const PAD = 16, WALL_L = FM + PAD, WALL_R = W - FM - PAD;   // 词语/碎粒/堆积都被关在边框内
+  let DPR = 1, groundY = 0, LIMIT = 0, colL = 0, colR = 0;
+
+  const PAL = ['#b06346','#c19a45','#7e8a5c','#5c8079','#6c7990','#a8807c','#c3b596','#94744f'];
+  let cidx = 0;
+
+  const words = [], parts = [], impacts = [];
+  const CELL = 4;
+  const REPOSE = 6;
+  const Gw = 0.16, WMAX = 6.5;
+  const Gp = 0.24, PMAX = 9;
+  const MAX_ACTIVE = 5500;
+
+  let cols = 0, pileH = null;
+  const pile = document.createElement('canvas');
+  const pctx = pile.getContext('2d');
+  let pileAlpha = 1, idleVel = 0, emitted = [];
+
+  const FONT = s => `${s}px 'Anton','Impact','Arial Black',sans-serif`;
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+  function shade(hex, f){
+    const n = parseInt(hex.slice(1), 16);
+    const r = clamp(((n >> 16) & 255) * f, 0, 255) | 0;
+    const g = clamp(((n >> 8) & 255) * f, 0, 255) | 0;
+    const b = clamp((n & 255) * f, 0, 255) | 0;
+    return `rgb(${r},${g},${b})`;
+  }
+
+  // --- 碎粒几何 ---
+  function makeChip(){
+    const r = 2 + Math.pow(Math.random(), 2.2) * 7;
+    const n = 3 + (Math.random() * 4 | 0);
+    const verts = []; const a0 = Math.random() * Math.PI * 2;
+    for(let k = 0; k < n; k++){
+      const a = a0 + (k / n) * Math.PI * 2 + (Math.random() - 0.5) * 0.55;
+      const rr = r * (0.6 + Math.random() * 0.5);
+      verts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+    }
+    return { r, verts };
+  }
+  function tracePoly(c, v){
+    c.beginPath(); c.moveTo(v[0][0], v[0][1]);
+    for(let k = 1; k < v.length; k++) c.lineTo(v[k][0], v[k][1]);
+    c.closePath();
+  }
+  function drawChip(c, p){
+    c.save(); c.translate(p.x, p.y); c.rotate(p.rot);
+    c.fillStyle = p.fill; tracePoly(c, p.verts); c.fill(); c.restore();
+  }
+
+  function resize(){
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = W * DPR; cv.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    groundY = H - 300;          // 地面/分隔线;字幕在其下方
+    LIMIT = H / 3;              // 堆积最大高度
+    cols = Math.ceil(W / CELL) + 1;
+    colL = Math.floor(WALL_L / CELL); colR = Math.floor(WALL_R / CELL);
+    pileH = new Float64Array(cols);
+    pile.width = W * DPR; pile.height = H * DPR;
+    pctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    pctx.clearRect(0, 0, W, H);
+    pileAlpha = 1;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // --- 词队列 ---
+  const queue = [];
+  let lastDrop = 0, lastActivity = -1e9;
+  function enqueue(raw){
+    const text = (raw || '').replace(/[^A-Za-z0-9'’\-]/g, '');
+    if(text){ queue.push(text); lastActivity = performance.now(); }
+  }
+  function pump(t){
+    if(!queue.length) return;
+    if(t - lastDrop >= 80){ spawn(queue.shift()); lastDrop = t; }
+  }
+
+  function spawn(text){
+    let fs = Math.min(Math.max(W / 13, 42), 96);
+    ctx.font = FONT(fs);
+    let w = ctx.measureText(text).width;
+    const maxW = W - 60;
+    if(w > maxW){ fs = Math.max(22, fs * maxW / w); ctx.font = FONT(fs); w = ctx.measureText(text).width; }
+    const half = w / 2, rad = fs * 0.42;
+    const lo = WALL_L + rad + 10, hi = WALL_R - rad - 10;
+    const m = Math.max(w, 30), I = m * w * w / 48;
+    words.push({
+      text, fs, w, half, rad, color: PAL[cidx++ % PAL.length],
+      cx: lo + Math.random() * Math.max(1, hi - lo), cy: -fs,
+      angle: (Math.random() - 0.5) * 1.3,
+      vx: (Math.random() - 0.5) * 0.6, vy: 0.2 + Math.random() * 0.3,
+      av: (Math.random() - 0.5) * 0.02, m, invM: 1 / m, I, invI: 1 / I
+    });
+  }
+
+  function surfaceUnder(x0, x1){
+    const c0 = clamp(Math.floor(x0 / CELL), colL, colR);
+    const c1 = clamp(Math.floor(x1 / CELL), colL, colR);
+    let mx = 0; for(let c = c0; c <= c1; c++) if(pileH[c] > mx) mx = pileH[c];
+    return groundY - mx;
+  }
+  function avalanche(){
+    const f = 0.12;
+    for(let c = colL; c < colR; c++){
+      const d = pileH[c] - pileH[c + 1];
+      if(d > REPOSE){ const mv = (d - REPOSE) * f; pileH[c] -= mv; pileH[c + 1] += mv; }
+      else if(d < -REPOSE){ const mv = (-d - REPOSE) * f; pileH[c] += mv; pileH[c + 1] -= mv; }
+    }
+    for(let c = colR; c > colL; c--){
+      const d = pileH[c] - pileH[c - 1];
+      if(d > REPOSE){ const mv = (d - REPOSE) * f; pileH[c] -= mv; pileH[c - 1] += mv; }
+      else if(d < -REPOSE){ const mv = (-d - REPOSE) * f; pileH[c] += mv; pileH[c - 1] -= mv; }
+    }
+  }
+  function closestSeg(p1, p2, p3, p4, out){
+    const d1x = p2.x - p1.x, d1y = p2.y - p1.y;
+    const d2x = p4.x - p3.x, d2y = p4.y - p3.y;
+    const rx = p1.x - p3.x, ry = p1.y - p3.y;
+    const a = d1x * d1x + d1y * d1y, e = d2x * d2x + d2y * d2y, f = d2x * rx + d2y * ry;
+    let s, tt;
+    if(a <= 1e-8 && e <= 1e-8){ s = 0; tt = 0; }
+    else if(a <= 1e-8){ s = 0; tt = clamp(f / e, 0, 1); }
+    else {
+      const c = d1x * rx + d1y * ry;
+      if(e <= 1e-8){ tt = 0; s = clamp(-c / a, 0, 1); }
+      else {
+        const b = d1x * d2x + d1y * d2y, denom = a * e - b * b;
+        s = denom > 1e-8 ? clamp((b * f - c * e) / denom, 0, 1) : 0;
+        tt = (b * s + f) / e;
+        if(tt < 0){ tt = 0; s = clamp(-c / a, 0, 1); }
+        else if(tt > 1){ tt = 1; s = clamp((b - c) / a, 0, 1); }
+      }
+    }
+    out.ax = p1.x + d1x * s; out.ay = p1.y + d1y * s;
+    out.bx = p3.x + d2x * tt; out.by = p3.y + d2y * tt;
+  }
+  const _e1 = {}, _e2 = {}, _e3 = {}, _e4 = {}, _cp = {};
+  function ends(wd, e1, e2){
+    const dx = Math.cos(wd.angle) * wd.half, dy = Math.sin(wd.angle) * wd.half;
+    e1.x = wd.cx - dx; e1.y = wd.cy - dy; e2.x = wd.cx + dx; e2.y = wd.cy + dy;
+  }
+  function collide(A, B){
+    ends(A, _e1, _e2); ends(B, _e3, _e4);
+    closestSeg(_e1, _e2, _e3, _e4, _cp);
+    let nx = _cp.bx - _cp.ax, ny = _cp.by - _cp.ay;
+    let d = Math.hypot(nx, ny);
+    const radSum = A.rad + B.rad;
+    if(d >= radSum) return;
+    if(d < 1e-6){ nx = 0; ny = -1; d = 1e-6; } else { nx /= d; ny /= d; }
+    const pen = radSum - d;
+    const px = (_cp.ax + _cp.bx) / 2, py = (_cp.ay + _cp.by) / 2;
+    const rax = px - A.cx, ray = py - A.cy, rbx = px - B.cx, rby = py - B.cy;
+    const vax = A.vx - A.av * ray, vay = A.vy + A.av * rax;
+    const vbx = B.vx - B.av * rby, vby = B.vy + B.av * rbx;
+    const velN = (vbx - vax) * nx + (vby - vay) * ny;
+    if(velN < 0){
+      const e = 0.3;
+      const raCrossN = rax * ny - ray * nx, rbCrossN = rbx * ny - rby * nx;
+      const denom = A.invM + B.invM + raCrossN * raCrossN * A.invI + rbCrossN * rbCrossN * B.invI;
+      const j = -(1 + e) * velN / denom, ix = j * nx, iy = j * ny;
+      A.vx -= ix * A.invM; A.vy -= iy * A.invM;
+      B.vx += ix * B.invM; B.vy += iy * B.invM;
+      A.av -= A.invI * (rax * iy - ray * ix);
+      B.av += B.invI * (rbx * iy - rby * ix);
+      A.av = clamp(A.av, -0.35, 0.35); B.av = clamp(B.av, -0.35, 0.35);
+    }
+    const corr = pen / (A.invM + B.invM) * 0.55;
+    A.cx -= nx * corr * A.invM; A.cy -= ny * corr * A.invM;
+    B.cx += nx * corr * B.invM; B.cy += ny * corr * B.invM;
+  }
+
+  const off = document.createElement('canvas');
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  function shatter(wd, surfaceY){
+    const fs = wd.fs, w = wd.w, pad = 8;
+    const ow = Math.ceil(w) + pad * 2, oh = Math.ceil(fs * 1.5) + pad * 2;
+    off.width = ow; off.height = oh;
+    octx.clearRect(0, 0, ow, oh);
+    octx.font = FONT(fs); octx.textAlign = 'center'; octx.textBaseline = 'middle';
+    octx.fillStyle = '#fff'; octx.fillText(wd.text, ow / 2, oh / 2);
+    const data = octx.getImageData(0, 0, ow, oh).data;
+    const step = clamp(Math.round(fs / 9), 5, 9);
+    const ca = Math.cos(wd.angle), sa = Math.sin(wd.angle);
+    for(let py = 0; py < oh; py += step){
+      for(let px = 0; px < ow; px += step){
+        if(data[(py * ow + px) * 4 + 3] > 128){
+          const lx = px - ow / 2 + (Math.random() - 0.5) * step;
+          const ly = py - oh / 2 + (Math.random() - 0.5) * step;
+          const rwx = lx * ca - ly * sa, rwy = lx * sa + ly * ca;
+          const chip = makeChip();
+          parts.push({
+            x: wd.cx + rwx, y: wd.cy + rwy,
+            vx: wd.vx * 0.5 + (Math.random() - 0.5) * 1.3,
+            vy: (wd.vy > 0 ? wd.vy : 0) * 0.4 + Math.random() * 0.6,
+            r: chip.r, verts: chip.verts,
+            rot: wd.angle + (Math.random() - 0.5) * 1.0,
+            spin: (Math.random() - 0.5) * 0.18,
+            fill: shade(wd.color, 0.78 + Math.random() * 0.34)
+          });
+        }
+      }
+    }
+    if(parts.length > MAX_ACTIVE) parts.splice(0, parts.length - MAX_ACTIVE);
+    impacts.push({ x: wd.cx, y: surfaceY, r: 6, life: 1 });
+  }
+
+  function drawWord(wd){
+    ctx.save(); ctx.translate(wd.cx, wd.cy); ctx.rotate(wd.angle);
+    ctx.font = FONT(wd.fs); ctx.fillStyle = wd.color;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(wd.text, 0, 0); ctx.restore();
+  }
+  function scrollPile(px){
+    const dy = Math.round(px * DPR);
+    if(dy <= 0) return;
+    pctx.save(); pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.globalCompositeOperation = 'copy'; pctx.drawImage(pile, 0, dy); pctx.restore();
+  }
+  function drawPile(){
+    if(pileAlpha < 0.01) return;
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, groundY + 1); ctx.clip();
+    ctx.globalAlpha = pileAlpha; ctx.drawImage(pile, 0, 0, W, H); ctx.globalAlpha = 1; ctx.restore();
+  }
+
+  // ===== 字幕 / 标题 / 边框 =====
+  let finalText = '', interimText = '', listening = false;
+
+  // ===== 待机 / 吸引 + 流程衔接 =====
+  const IDLE_MS_ATTRACT = 9000, AUTO_ADVANCE_MS = 9000;
+  let attract = 0, ambientS = [], transitioning = false, stopTimer = 0;
+  function mkAmbientS(y){
+    const c = makeChip();
+    return { x: WALL_L + Math.random() * (WALL_R - WALL_L), y,
+             vy: -(0.15 + Math.random() * 0.4), rot: Math.random() * 6.28,
+             spin: (Math.random() - 0.5) * 0.02, r: c.r, verts: c.verts,
+             fill: shade(PAL[Math.random() * PAL.length | 0], 0.7 + Math.random() * 0.4) };
+  }
+  function initAmbientS(){ ambientS = []; for(let i = 0; i < 40; i++) ambientS.push(mkAmbientS(Math.random() * H)); }
+  initAmbientS();
+  function drawAttract(level){
+    if(level <= 0.004) return;
+    ctx.save();
+    ctx.fillStyle = `rgba(6,6,7,${0.6 * level})`; ctx.fillRect(0, 0, W, H);
+    for(const c of ambientS){
+      c.y += c.vy; c.rot += c.spin; if(c.y < -20){ c.y = H + 20; c.x = WALL_L + Math.random() * (WALL_R - WALL_L); }
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot); ctx.globalAlpha = 0.5 * level;
+      ctx.fillStyle = c.fill; tracePoly(ctx, c.verts); ctx.fill(); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0026), aa = level * (0.62 + 0.38 * pulse);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = `rgba(238,233,224,${0.95 * aa})`;
+    ctx.font = "600 44px " + getComputedStyle(document.body).fontFamily;
+    ctx.fillText('讲出你的故事', W / 2, H * 0.44);
+    ctx.fillStyle = `rgba(238,233,224,${0.8 * aa})`;
+    ctx.font = "400 16px " + getComputedStyle(document.body).fontFamily;
+    let s = 'TELL YOUR STORY', cx = W / 2 - s.length * 4.6;
+    ctx.textAlign = 'left'; for(const ch of s){ ctx.fillText(ch, cx, H * 0.44 + 48); cx += ctx.measureText(ch).width + 5; }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(238,233,224,${0.6 * aa})`; ctx.font = "400 15px " + getComputedStyle(document.body).fontFamily;
+    ctx.fillText('▶  轻触麦克风,说出一段记忆', W / 2, H * 0.44 + 84);
+    ctx.restore();
+  }
+  function fadeGo(url){
+    if(transitioning) return; transitioning = true;
+    const fd = document.getElementById('fade');
+    if(fd){ fd.style.opacity = 1; setTimeout(() => location.href = url, 800); } else location.href = url;
+  }
+  function endStory(){
+    if(transitioning) return;
+    if(finalText.trim().split(/\s+/).filter(Boolean).length < 2) return;   // 至少说了点东西
+    if(recog && listening){ try{ recog.stop(); }catch(e){} }
+    fadeGo('terrazzo_flow_hand_portrait.html');
+  }
+  function wrapTail(text, maxW, maxLines){
+    const ws = text.split(' ').filter(Boolean);
+    let lines = [], cur = '';
+    for(const w of ws){
+      const test = cur ? cur + ' ' + w : w;
+      if(ctx.measureText(test).width <= maxW) cur = test;
+      else { if(cur) lines.push(cur); cur = w; }
+    }
+    if(cur) lines.push(cur);
+    const cut = lines.length > maxLines;
+    lines = lines.slice(-maxLines);
+    if(cut && lines.length) lines[0] = '… ' + lines[0];
+    return lines;
+  }
+  function drawCaption(){
+    // 分隔线(= 地面线)
+    ctx.strokeStyle = 'rgba(238,233,224,0.14)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(FM + 22, groundY + 0.5); ctx.lineTo(W - FM - 22, groundY + 0.5); ctx.stroke();
+
+    let full = (finalText + ' ' + interimText).replace(/\s+/g, ' ').trim();
+    if(!full) return;
+    if(listening) full += ' …';
+    ctx.font = "400 23px " + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    const lines = wrapTail(full, W - 2 * (FM + 60), 2);
+    ctx.fillStyle = 'rgba(238,233,224,0.92)';
+    let y = groundY + 60;
+    for(const ln of lines){ ctx.fillText(ln, W / 2, y); y += 32; }
+  }
+  function drawFrame(){
+    ctx.strokeStyle = 'rgba(238,233,224,0.66)'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(FM, FM, W - 2 * FM, H - 2 * FM);
+  }
+
+  // ===== 主循环 =====
+  function loop(t){
+    pump(t);
+    ctx.clearRect(0, 0, W, H);
+
+    // 地面阴影
+    const gg = ctx.createLinearGradient(0, groundY - 70, 0, groundY);
+    gg.addColorStop(0, 'rgba(0,0,0,0)'); gg.addColorStop(1, 'rgba(0,0,0,0.18)');
+    ctx.fillStyle = gg; ctx.fillRect(0, groundY - 70, W, 70);
+
+    // 生命周期:静默塌落 / 满高排空
+    const idle = (t - lastActivity) > 5000;
+    let peak = 0; for(let c = 0; c < cols; c++) if(pileH[c] > peak) peak = pileH[c];
+    let sink = 0;
+    if(idle){ idleVel += 0.4; sink = idleVel > 16 ? 16 : idleVel;
+      if(peak <= 0){ pctx.clearRect(0, 0, W, H); pileH.fill(0); idleVel = 0; } }
+    else { idleVel = 0; if(peak >= LIMIT * 0.96) sink = 2.4; }
+    if(sink > 0){ scrollPile(sink); for(let c = 0; c < cols; c++){ const v = pileH[c] - sink; pileH[c] = v > 0 ? v : 0; } }
+    avalanche();
+    for(let c = 0; c < colL; c++) pileH[c] = 0;
+    for(let c = colR + 1; c < cols; c++) pileH[c] = 0;
+    drawPile();
+
+    // 尘
+    for(let i = impacts.length - 1; i >= 0; i--){
+      const im = impacts[i]; im.r += 4; im.life -= 0.06;
+      if(im.life <= 0){ impacts.splice(i, 1); continue; }
+      ctx.globalAlpha = im.life * 0.12; ctx.fillStyle = '#cfc4b0';
+      ctx.beginPath(); ctx.ellipse(im.x, im.y, im.r, im.r * 0.45, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // 词:积分
+    for(let i = 0; i < words.length; i++){
+      const wd = words[i];
+      wd.vy += Gw; if(wd.vy > WMAX) wd.vy = WMAX;
+      wd.cx += wd.vx; wd.cy += wd.vy; wd.angle += wd.av; wd.av *= 0.992;
+      ends(wd, _e1, _e2);
+      const minx = Math.min(_e1.x, _e2.x) - wd.rad, maxx = Math.max(_e1.x, _e2.x) + wd.rad;
+      if(minx < WALL_L){ wd.cx += (WALL_L - minx); wd.vx = Math.abs(wd.vx) * 0.4; wd.av *= 0.8; }
+      else if(maxx > WALL_R){ wd.cx -= (maxx - WALL_R); wd.vx = -Math.abs(wd.vx) * 0.4; wd.av *= 0.8; }
+    }
+    for(let pass = 0; pass < 2; pass++)
+      for(let i = 0; i < words.length; i++)
+        for(let j = i + 1; j < words.length; j++) collide(words[i], words[j]);
+    for(let i = words.length - 1; i >= 0; i--){
+      const wd = words[i]; ends(wd, _e1, _e2);
+      const lowY = Math.max(_e1.y, _e2.y) + wd.rad;
+      const x0 = Math.min(_e1.x, _e2.x) - wd.rad, x1 = Math.max(_e1.x, _e2.x) + wd.rad;
+      const surf = surfaceUnder(x0, x1);
+      if(lowY >= surf){ shatter(wd, surf); words.splice(i, 1); continue; }
+      drawWord(wd);
+    }
+
+    // 碎粒:坠落并入沙丘
+    for(let i = parts.length - 1; i >= 0; i--){
+      const p = parts[i];
+      p.vy += Gp; if(p.vy > PMAX) p.vy = PMAX;
+      p.x += p.vx; p.y += p.vy; p.vx *= 0.99; p.rot += p.spin; p.spin *= 0.97;
+      if(p.x < WALL_L + p.r){ p.x = WALL_L + p.r; p.vx = Math.abs(p.vx) * 0.4; }
+      else if(p.x > WALL_R - p.r){ p.x = WALL_R - p.r; p.vx = -Math.abs(p.vx) * 0.4; }
+      const col = clamp(Math.floor(p.x / CELL), colL, colR);
+      const surfY = groundY - pileH[col];
+      if(p.y + p.r >= surfY){
+        if(pileH[col] < LIMIT){
+          p.x = clamp(p.x, WALL_L + p.r, WALL_R - p.r); p.y = surfY - p.r * 0.5; drawChip(pctx, p);
+          const dep = clamp(p.r * 1.7, 5, 20); pileH[col] += dep;
+          if(col > colL) pileH[col - 1] += dep * 0.28; if(col < colR) pileH[col + 1] += dep * 0.28;
+          lastActivity = t;
+        }
+        parts.splice(i, 1); continue;
+      }
+      drawChip(ctx, p);
+    }
+
+    drawCaption();
+    // 待机/吸引 与「讲完→制作」过渡
+    const quiet = !listening && words.length === 0 && parts.length === 0 && peak <= 0 && !transitioning;
+    const hasStory = finalText.trim().split(/\s+/).filter(Boolean).length >= 2;
+    if(quiet && hasStory && (t - lastActivity) > AUTO_ADVANCE_MS) endStory();
+    const wantAttract = quiet && !hasStory && (t - lastActivity) > IDLE_MS_ATTRACT;
+    attract += ((wantAttract ? 1 : 0) - attract) * (wantAttract ? 0.03 : 0.14);
+    drawAttract(attract);
+    drawFrame();
+    requestAnimationFrame(loop);
+  }
+
+  if(document.fonts && document.fonts.load){ document.fonts.load("64px 'Anton'").catch(() => {}); }
+  requestAnimationFrame(loop);
+
+  // ===== UI =====
+  const ui = document.getElementById('ui');
+  const micBtn = document.getElementById('mic');
+  const statusEl = document.getElementById('status');
+  const statusText = document.getElementById('statusText');
+  const hintEl = document.getElementById('hint');
+  const typed = document.getElementById('typed');
+  const clearBtn = document.getElementById('clear');
+  const doneBtn = document.getElementById('done');
+
+  // 载入淡入
+  { const fd = document.getElementById('fade'); if(fd) requestAnimationFrame(() => fd.style.opacity = 0); }
+  function updateDone(){
+    const has = finalText.trim().split(/\s+/).filter(Boolean).length >= 2;
+    doneBtn.classList.toggle('show', has && !transitioning);
+  }
+  doneBtn.addEventListener('click', endStory);
+
+  function setState(s){
+    statusEl.classList.remove('live', 'blocked'); micBtn.classList.remove('live'); listening = false;
+    if(s === 'listening'){ statusEl.classList.add('live'); micBtn.classList.add('live'); statusText.textContent = 'Listening…'; listening = true; }
+    else if(s === 'blocked'){ statusEl.classList.add('blocked'); statusText.textContent = '麦克风被拒绝'; hintEl.textContent = '浏览器禁止了麦克风,请在地址栏/设置允许后重试'; }
+    else { statusText.textContent = '轻触麦克风开始'; }
+  }
+
+  clearBtn.addEventListener('click', () => {
+    parts.length = 0; queue.length = 0; words.length = 0;
+    pileH.fill(0); pileAlpha = 1; idleVel = 0; pctx.clearRect(0, 0, W, H);
+    emitted = []; finalText = ''; interimText = ''; updateDone();
+  });
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recog = null, want = false;
+  if(SR){
+    recog = new SR(); recog.continuous = true; recog.interimResults = true; recog.lang = 'en-US';
+    recog.onstart = () => setState('listening');
+    recog.onend = () => { if(want){ try{ recog.start(); }catch(e){} } else setState('idle'); };
+    recog.onerror = (e) => { if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){ want = false; setState('blocked'); } };
+    recog.onresult = (ev) => {
+      // 逐词坠落(原逻辑,去重)
+      for(let k = ev.resultIndex; k < ev.results.length; k++){
+        const r = ev.results[k];
+        const ws = r[0].transcript.trim().split(/\s+/).filter(Boolean);
+        const stable = r.isFinal ? ws.length : Math.max(0, ws.length - 1);
+        const done = emitted[k] || 0;
+        for(let j = done; j < stable; j++) enqueue(ws[j]);
+        if(stable > done) emitted[k] = stable;
+      }
+      // 字幕:汇总 final / interim
+      let fin = '', intt = '';
+      for(let k = 0; k < ev.results.length; k++){
+        const res = ev.results[k];
+        if(res.isFinal) fin += res[0].transcript + ' '; else intt += res[0].transcript + ' ';
+      }
+      finalText = fin.trim(); interimText = intt.trim();
+      updateDone();
+    };
+  }
+
+  micBtn.addEventListener('click', () => {
+    if(!SR){ hintEl.textContent = '此浏览器不支持语音识别,请改用 Chrome,或在下方打字测试'; typed.focus(); return; }
+    if(want){
+      want = false; try{ recog.stop(); }catch(e){}
+      // 停止录音后,若已有故事,稍候自动进入制作环节
+      clearTimeout(stopTimer);
+      stopTimer = setTimeout(() => { if(!want) endStory(); }, 1500);
+    } else {
+      want = true; clearTimeout(stopTimer); emitted = []; try{ recog.start(); }catch(e){}
+    }
+  });
+  typed.addEventListener('keydown', (e) => {
+    if(e.key === 'Enter'){
+      const v = e.target.value.trim();
+      if(v){ v.split(/\s+/).forEach(enqueue); finalText = (finalText + ' ' + v).trim(); updateDone(); }
+      e.target.value = '';
+    }
+  });
+  // H 隐藏/显示操作件(展览净屏)
+  window.addEventListener('keydown', (e) => {
+    if((e.key === 'h' || e.key === 'H') && document.activeElement !== typed) ui.classList.toggle('hide-dock');
+  });
+  if(!SR){ hintEl.textContent = '此浏览器不支持语音识别 · 可在输入框打字回车测试(推荐 Chrome 体验语音)'; }
+})();
+</script>
+</body>
+</html>

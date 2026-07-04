@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>语音关键词提取(名词词组/形容词)</title>
+<style>
+  :root{ --bg:#0e1014; --card:#171a21; --line:#2a2f3a; --fg:#e8eaee; --muted:#9aa3b2; --accent:#5b9dff; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       min-height:100vh;display:flex;justify-content:center;padding:32px 16px}
+  .wrap{width:100%;max-width:680px;display:flex;flex-direction:column;gap:18px}
+  h1{font-size:19px;font-weight:600}
+  .sub{font-size:13px;color:var(--muted);margin-top:4px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  button{font:inherit;border:1px solid var(--line);background:#212630;color:var(--fg);
+         padding:10px 16px;border-radius:10px;cursor:pointer;transition:.15s}
+  button:hover{border-color:#3a4252}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06122b;font-weight:600}
+  button.rec{background:#e0594f;border-color:#e0594f;color:#fff}
+  label{font-size:13px;color:var(--muted)}
+  input[type=number]{width:64px;font:inherit;background:#212630;border:1px solid var(--line);
+                     color:var(--fg);border-radius:8px;padding:8px 10px}
+  textarea{width:100%;min-height:130px;resize:vertical;background:#11151c;border:1px solid var(--line);
+           color:var(--fg);border-radius:10px;padding:12px 14px;font:inherit;line-height:1.6;outline:none}
+  textarea:focus{border-color:var(--accent)}
+  .chips{display:flex;flex-wrap:wrap;gap:10px;min-height:20px}
+  .chip{background:#20304d;border:1px solid #35507f;color:#cfe0ff;padding:7px 13px;border-radius:999px;font-size:14px}
+  .chip.adj{background:#2c2746;border-color:#4a3f7a;color:#ddd0ff}
+  .empty{color:var(--muted);font-size:13px}
+  .legend{font-size:12px;color:var(--muted);margin-top:12px;display:flex;gap:16px;flex-wrap:wrap}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}
+  .status{font-size:12px;color:var(--muted)}
+  .status .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#4a515e;margin-right:6px;vertical-align:middle}
+  .status.on .dot{background:#56d364;box-shadow:0 0 8px #56d364}
+  #posNote{font-size:12px;color:#caa14a;margin-top:6px}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <h1>语音关键词提取 · 名词词组 / 形容词</h1>
+      <div class="sub">识别英文 → 把连续名词当作一个整体(如 “ice cream”、“Hong Kong”、“elephant slide”),再按词频加权随机抽取约 10 个关键词。也可直接粘贴英文测试。</div>
+      <div id="posNote"></div>
+    </div>
+
+    <div class="card">
+      <div class="controls">
+        <button id="mic" class="primary">🎙 开始录音</button>
+        <span class="status" id="status"><span class="dot"></span>未开始</span>
+        <span style="flex:1"></span>
+        <label>数量 <input id="count" type="number" min="1" max="30" value="10"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sub" style="margin-bottom:8px">识别 / 输入文本</div>
+      <textarea id="text" placeholder="说话后文字会出现在这里,或直接粘贴一段英文…"></textarea>
+      <div class="controls" style="margin-top:12px">
+        <button id="extract" class="primary">提取关键词</button>
+        <button id="reroll">再随机一次</button>
+        <button id="clear">清空文本</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sub" style="margin-bottom:10px">关键词</div>
+      <div class="chips" id="chips"><span class="empty">尚未提取</span></div>
+      <div class="legend">
+        <span><i style="background:#35507f"></i>名词 / 名词词组</span>
+        <span><i style="background:#4a3f7a"></i>形容词</span>
+      </div>
+    </div>
+  </div>
+
+<!-- 浏览器端轻量 NLP 词性标注库(用于判定名词/形容词、合并名词词组) -->
+<script src="https://unpkg.com/compromise@14"></script>
+<script>
+/* ---------- 过滤词:常见停用词 + 限定词/物主/代词(不能并进名词词组) ---------- */
+const DROP = new Set(`a an the and or but if then else of to in on at by for with as into like
+is are was were be been being have has had do does did will would shall should can could may might must
+this that these those it thing things one none lot kind sort way ways time times day days
+i me my mine we us our ours you your yours he him his she her hers they them their theirs
+its some any no all both each every either neither another such what which who whom whose here there`
+  .split(/\s+/).filter(Boolean));
+
+const MAX_WORDS = 2;   // 名词词组最多几个词(防止一长串黏在一起)
+
+/* 自定义词库:把识别不准的固定词组强制标成名词/地名(按需增删一行即可) */
+if(window.nlp){
+  window.nlp.plugin({ words: {
+    'ice cream': 'Noun',
+    'hong kong': 'Place',
+    'theme park': 'Noun',
+    'roller coaster': 'Noun',
+    'elephant slide': 'Noun'
+  }});
+}
+
+
+/* ---------- 词组清洗:整体保留,去掉词组里的停用词/限定词/缩写,并封顶长度 ---------- */
+function cleanPhrase(raw){
+  let words = (raw.toLowerCase().match(/[a-z][a-z']*/g) || [])
+    .map(w => w.replace(/^'+|'+$/g, '').replace(/'s$/, ''))
+    .filter(w => w && !w.includes("'") && w.length >= 2 && !DROP.has(w));
+  if(!words.length) return null;
+  if(words.length > MAX_WORDS) words = words.slice(0, MAX_WORDS);
+  const phrase = words.join(' ');
+  if(phrase.replace(/\s+/g, '').length < 3) return null;
+  return phrase;
+}
+
+/* 按标点/符号把文本切成片段 —— 词组不会跨标点合并(逗号/句号即边界) */
+function segments(text){
+  return text.split(/[^A-Za-z0-9'’\- ]+/).map(s => s.trim()).filter(Boolean);
+}
+
+/* ---------- 词性判定:名词词组(整体)+ 形容词,仅在同一片段内合并 ---------- */
+function classify(text){
+  const out = [];
+  const push = (raw, pos) => { const w = cleanPhrase(raw); if(w) out.push({ w, pos }); };
+  if(window.nlp){
+    for(const seg of segments(text)){
+      const doc = window.nlp(seg);
+      doc.match('#Noun+').out('array').forEach(p => push(p, 'noun'));      // ice cream / hong kong / locust tree
+      doc.match('#Adjective').out('array').forEach(p => push(p, 'adj'));   // 形容词单独
+    }
+  } else {
+    segments(text).forEach(seg => push(seg, 'noun'));
+  }
+  return out;
+}
+
+/* ---------- 关键词提取:加权随机抽取(不放回) ---------- */
+function extractKeywords(text, count = 10, random = true){
+  const tagged = classify(text);
+  if(!tagged.length) return [];
+
+  // 合并同词组、累计词频(同词若名形兼具,以先出现为准)
+  const map = new Map();
+  for(const { w, pos } of tagged){
+    if(map.has(w)) map.get(w).f++;
+    else map.set(w, { w, pos, f: 1 });
+  }
+  let pool = [...map.values()];
+  const n = Math.min(count, pool.length);
+
+  if(!random){
+    pool.sort((a, b) => b.f - a.f || b.w.length - a.w.length);
+    return pool.slice(0, n);
+  }
+  const picked = [];
+  for(let i = 0; i < n; i++){
+    const total = pool.reduce((s, p) => s + p.f, 0);
+    let r = Math.random() * total, idx = 0;
+    for(; idx < pool.length; idx++){ r -= pool[idx].f; if(r <= 0) break; }
+    if(idx >= pool.length) idx = pool.length - 1;
+    picked.push(pool[idx]);
+    pool.splice(idx, 1);
+  }
+  return picked;   // [{w, pos, f}]
+}
+
+/* ---------- 语音识别 ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null, listening = false;
+const micBtn = document.getElementById('mic');
+const statusEl = document.getElementById('status');
+const textEl = document.getElementById('text');
+
+function setStatus(on, label){ statusEl.classList.toggle('on', on); statusEl.innerHTML = '<span class="dot"></span>' + label; }
+
+if(SR){
+  recog = new SR();
+  recog.continuous = true; recog.interimResults = false; recog.lang = 'en-US';
+  recog.onstart = () => { setStatus(true, '聆听中…'); micBtn.textContent = '⏹ 停止录音'; micBtn.classList.add('rec'); };
+  recog.onerror = (e) => {
+    if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){
+      listening = false; setStatus(false, '麦克风被拒绝'); micBtn.textContent = '🎙 开始录音'; micBtn.classList.remove('rec');
+    }
+  };
+  recog.onend = () => {
+    if(listening){ try{ recog.start(); }catch(e){} }
+    else { setStatus(false, '已停止'); micBtn.textContent = '🎙 开始录音'; micBtn.classList.remove('rec'); }
+  };
+  recog.onresult = (ev) => {
+    let add = '';
+    for(let i = ev.resultIndex; i < ev.results.length; i++)
+      if(ev.results[i].isFinal) add += ev.results[i][0].transcript + ' ';
+    if(add) textEl.value = (textEl.value + add).replace(/\s+/g, ' ').trimStart();
+  };
+}
+micBtn.addEventListener('click', () => {
+  if(!SR){ alert('当前浏览器不支持语音识别,请用 Chrome,或直接在文本框粘贴英文测试。'); return; }
+  if(listening){ listening = false; recog.stop(); }
+  else { listening = true; try{ recog.start(); }catch(e){} }
+});
+
+/* ---------- 交互展示 ---------- */
+const chipsEl = document.getElementById('chips');
+const countEl = document.getElementById('count');
+function render(items){
+  if(!items.length){ chipsEl.innerHTML = '<span class="empty">没有可提取的名词/形容词(文本太短或全是常见词)</span>'; return; }
+  chipsEl.innerHTML = items.map(it => `<span class="chip ${it.pos === 'adj' ? 'adj' : ''}">${it.w}</span>`).join('');
+}
+function run(){
+  const count = Math.max(1, Math.min(30, parseInt(countEl.value) || 10));
+  render(extractKeywords(textEl.value, count, true));
+}
+document.getElementById('extract').addEventListener('click', run);
+document.getElementById('reroll').addEventListener('click', run);
+document.getElementById('clear').addEventListener('click', () => {
+  textEl.value = ''; chipsEl.innerHTML = '<span class="empty">尚未提取</span>';
+});
+
+/* 词性库状态提示 */
+window.addEventListener('load', () => {
+  if(!window.nlp) document.getElementById('posNote').textContent =
+    '⚠ 词性库(compromise)未能加载——已退化为通用关键词提取(无法合并词组/区分词性)。请检查网络后刷新。';
+});
+</script>
+</body>
+</html>

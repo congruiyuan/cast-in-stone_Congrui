@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>磨石成憶 · 水磨石工艺 · 手势控制(竖版 9:16)</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#eee;
+            font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;}
+  #stage{position:fixed;inset:0;display:flex;justify-content:center;align-items:center;background:#000;}
+  /* 竖版:按高度铺满,宽度自适应,始终 9:16 */
+  #canvas-holder canvas{display:block;height:100vh;width:auto;max-width:100vw;}
+  /* 本地服务器打开:python3 -m http.server  →  http://localhost:8000/terrazzo_flow_hand_portrait.html
+     摄像头需要 localhost 或 https。R 重新校准,C 显隐摄像头。 */
+  #fade{position:fixed;inset:0;background:#000;z-index:50;pointer-events:none;opacity:1;transition:opacity .8s ease;}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+<script src="https://unpkg.com/ml5@1/dist/ml5.min.js"></script>
+</head>
+<body>
+<div id="stage"><div id="canvas-holder"></div></div>
+<div id="fade"></div>
+
+<script>
+// ====================== 画布 / 配色 ======================
+const W = 810, H = 1440, FM = 34;              // 9:16 + 内边框
+const PAL = [
+  [176,99,70],[193,154,69],[126,138,92],[92,128,121],
+  [108,121,144],[168,128,124],[195,181,150],[148,116,79]
+];
+const CEM = [206,205,200], WATER = [162,200,214];
+const INK = [238,233,224];                      // 线条/文字主色
+const GLOW = [245,210,120];                     // 琥珀辉光
+
+// 手部线描(来自 hand.svg)
+const HAND_PATHS = [
+  "M74.9303 30.2203C74.5882 29.4076 73.9039 27.5001 73.9041 26.3719C72.4076 24.9613 69.3119 21.473 68.9014 18.8052C68.3884 15.4705 68.7745 14.059 71.3393 12.3916C73.9041 10.7242 75.5731 14.4456 76.0861 14.9586C76.5992 15.4716 78.2665 17.5241 80.7035 19.7045C82.653 21.4488 85.0215 25.5617 85.9621 27.4001C87.0737 28.8964 89.3738 32.1969 89.6816 33.4282C90.0664 34.9673 91.349 42.1499 92.2468 45.4846C93.1446 48.8193 96.4793 55.6171 98.4032 62.4148C100.327 69.2125 105.201 85.5014 118.155 100.508C128.518 112.513 138.793 127.497 142.635 133.488",
+  "M45.5593 13.4188C43.9347 11.9227 40.7881 8.34056 41.1987 5.98025C41.7119 3.02987 43.3794 -0.433124 48.2532 1.61902C53.1271 3.67117 64.0291 12.1357 71.4681 24.0638C78.9071 35.9919 79.0354 42.7897 89.4244 54.0765",
+  "M94.074 153.296C91.8569 147.921 85.1541 136.273 76.0801 132.672C67.006 129.072 54.0547 126.011 48.7133 124.931C46.1328 124.211 39.9635 122.015 35.9305 118.99C30.8892 115.209 24.588 109.447 19.5467 107.107C14.5055 104.766 3.70278 96.6633 1.54225 90.5418C-0.618283 84.4203 4.24274 82.8012 6.22323 82.6212C8.20371 82.4412 11.264 81.7202 18.4658 87.3015C25.6675 92.8829 35.2099 93.964 37.5505 94.144C39.891 94.3241 51.774 97.3832 51.5939 87.3015C51.4139 77.2199 49.9735 74.3392 45.6525 68.2177C41.3314 62.0962 32.5092 50.9328 29.2684 48.4122C26.0276 45.8916 19.0059 38.3301 16.1252 35.0893C12.8245 34.2074 6.22323 31.0558 6.22323 25.5041C6.22323 18.5646 13.1125 20.437 14.214 20.8776C15.3155 21.3182 35.9927 32.663 37.5505 34.2051C38.7967 35.4388 52.6936 48.3045 59.4863 54.5831",
+  "M54.4121 49.8458C53.3861 47.2807 50.898 41.3809 49.1535 38.3024C47.4091 35.2239 36.6262 24.5356 31.4528 19.5762C28.6311 18.7214 22.8595 15.9088 22.3464 11.4967C21.7051 5.98156 24.7823 5.33984 26.3214 5.33984C27.8605 5.33984 35.5555 7.3925 38.8902 9.4446C42.2249 11.4967 51.0748 15.8576 56.2052 22.527C61.3355 29.1965 76.4701 53.694 81.2157 55.4896"
+];
+let handPaths = null;
+
+// 待机 / 吸引 + 流程衔接
+const IDLE_MS = 7000, ABANDON_MS = 22000;        // 无手 7 秒进入待机;22 秒退回 speak
+let attract = 0, ambient = [], attractDeep = false, abandonStart = -1, leaving = false;
+
+// 打磨 / 打蜡用石板(竖版居中)
+const SLAB_W = 600, SLAB_H = 440;
+const L = (W-SLAB_W)/2, T = 420, R = L+SLAB_W, B = T+SLAB_H, RAD = 24;
+const PAINT = 74;                               // 接触/打磨半径(加大,便于擦满)
+const WAX = [212, 178, 104];                    // 蜡色
+const STAGE_MS = 8000;                          // 筛 / 浇 各最长 8 秒
+const SEEDX = 0.12, SEEDY = 0.10;
+
+// ====================== 文案 ======================
+const STEPS = [
+  {n:"STEP 1", en:"SIEVING — HAND CONTROLLED",   zh:"左右移动手来晃动筛盆;晃得越快,不合格的漏得越多"},
+  {n:"STEP 2", en:"CASTING — HAND CONTROLLED",   zh:"画圈或移动手来浇筑搅拌;搅得越匀,石料分布越自然"},
+  {n:"STEP 3", en:"POLISHING — HAND CONTROLLED", zh:"移动手来打磨,磨到 90% 显出石面"},
+  {n:"STEP 4", en:"SEALING — HAND CONTROLLED",   zh:"先冲洗到 90%,再打蜡到 90% 完成密封"}
+];
+
+// ====================== 阶段 ======================
+let stage = 0, stageStart = 0, stageElapsed = 0;   // stageElapsed:仅在有人互动时累加
+let baseSlab, dullP, dustyS, waxedS, revealP, cleanG, waxG;
+
+// ====================== 摄像头 / 手 ======================
+let video, handPose, hands = [];
+let detW = 320, detH = 240;
+let camBox = null, fx = 0.5, fy = 0.5, handPx = 0, handPy = 0, handSpeed = 0,
+    prevHand = null, lastSeen = -9999, modelReady = false, showCam = true;
+
+// ====================== 各阶段状态 ======================
+// ① 筛石
+const SZMIN = 5.0, SZMAX = 8.5, G_S = 0.30, SBCY = 560, SRX = 270, SRY = 120,
+      SSAG = 42, SCAP = 150, SHAKE = 120;
+let bowl = [], sair = [], bcx, prevBcx, svel = 0;
+// ② 浇筑
+const CX = W/2, CY = 620, MOLD = 270, SQUASH = 0.86, SPD_MIN = 0.004, SPD_MAX = 0.055, SPD_REF = 26;
+let cement = [], cchips = [], spd = SPD_MIN;
+// ③ 打磨 (进度 0..1)
+let polPhase = 0, polFin = 0, polCov = 0;
+// ④ 打蜡 (进度 0..1)
+let sealPhase = 0, sealFin = 0, covWash = 0, covWax = 0, drops = [];
+
+function preload(){ handPose = ml5.handPose({ maxHands: 1 }, () => { modelReady = true; }); }
+
+function setup(){
+  pixelDensity(1);
+  const c = createCanvas(W, H); c.parent("canvas-holder");
+  c.elt.style.width = 'auto'; c.elt.style.height = '100vh'; c.elt.style.maxWidth = '100vw'; c.elt.style.display = 'block';
+  textFont('system-ui, "PingFang SC", sans-serif');
+
+  // 基础亮版水磨石(打磨/打蜡共用,保证石粒一致)
+  baseSlab = createGraphics(W, H); baseSlab.pixelDensity(1);
+  baseSlab.background(0); baseSlab.noStroke(); baseSlab.fill(CEM[0],CEM[1],CEM[2]);
+  baseSlab.rect(L, T, R-L, B-T, RAD);
+  randomSeed(3);
+  for (let i = 0; i < 1200; i++){
+    let x = random(L+8,R-8), y = random(T+8,B-8), sz = random(4,11),
+        base = PAL[floor(random(PAL.length))], sf = 0.82+random(0.30);
+    baseSlab.fill(base[0]*sf, base[1]*sf, base[2]*sf); polyAt(baseSlab, x, y, sz);
+  }
+  // 打磨用粗坯(去色压暗 + 划痕)
+  let dg = createGraphics(W, H); dg.pixelDensity(1); dg.image(baseSlab,0,0);
+  dg.loadPixels(); let p1 = dg.pixels;
+  for (let i = 0; i < p1.length; i += 4){
+    let r=p1[i],g=p1[i+1],b=p1[i+2], gr=0.299*r+0.587*g+0.114*b;
+    p1[i]=constrain((gr+0.42*(r-gr))*0.60,0,255);
+    p1[i+1]=constrain((gr+0.42*(g-gr))*0.60,0,255);
+    p1[i+2]=constrain((gr+0.42*(b-gr))*0.60,0,255);
+  }
+  dg.updatePixels(); dg.noStroke();
+  randomSeed(11);
+  for (let i=0;i<6;i++){ let x=random(L+50,R-50),y=random(T+40,B-40),rr=random(40,80);
+    dg.fill(176,170,158,40); dg.ellipse(x,y,rr*2,rr*1.4); }
+  dg.fill(150,146,138,30); dg.rect(L,T,R-L,B-T,RAD);
+  randomSeed(20);
+  for (let i=0;i<11;i++){ let x1=random(L+25,R-25),y1=random(T+25,B-25),
+    ang=random(-0.5,0.5)+(random(1)<0.5?0:HALF_PI),ln=random(60,160),
+    x2=constrain(x1+cos(ang)*ln,L+15,R-15),y2=constrain(y1+sin(ang)*ln,T+15,B-15);
+    dg.stroke(70,68,64,120); dg.strokeWeight(1); dg.line(x1,y1,x2,y2);
+    dg.stroke(225,222,214,70); dg.line(x1+1,y1+1,x2+1,y2+1); }
+  dullP = dg.get();
+  // 打蜡用蒙灰
+  let dg2 = createGraphics(W, H); dg2.pixelDensity(1); dg2.image(baseSlab,0,0); dg2.noStroke();
+  dg2.fill(206,202,192,60); dg2.rect(L,T,R-L,B-T,RAD);
+  randomSeed(7);
+  for (let i=0;i<800;i++){ let x=random(L,R),y=random(T,B),r=random(1,2.4);
+    dg2.fill(220,216,206,90); dg2.ellipse(x,y,r*2,r*2); }
+  dustyS = dg2.get();
+  // 打蜡版(提饱和 + 高光带)
+  let wg = createGraphics(W, H); wg.pixelDensity(1); wg.image(baseSlab,0,0);
+  wg.loadPixels(); let p2 = wg.pixels;
+  for (let i = 0; i < p2.length; i += 4){
+    let r=p2[i],g=p2[i+1],b=p2[i+2], gr=0.299*r+0.587*g+0.114*b;
+    p2[i]=constrain((gr+1.18*(r-gr))*0.96,0,255);
+    p2[i+1]=constrain((gr+1.18*(g-gr))*0.96,0,255);
+    p2[i+2]=constrain((gr+1.18*(b-gr))*0.96,0,255);
+  }
+  wg.updatePixels(); wg.noStroke(); wg.fill(40,34,26,24); wg.rect(L,T,R-L,B-T,RAD);
+  wg.drawingContext.save(); wg.drawingContext.beginPath();
+  wg.drawingContext.rect(L,T,R-L,B-T); wg.drawingContext.clip();
+  wg.stroke(255,255,255,18); wg.strokeWeight(200); wg.line(L-120,B+150,R+60,T-150);
+  wg.stroke(255,255,255,30); wg.strokeWeight(70);  wg.line(L-120,B+150,R+60,T-150);
+  wg.drawingContext.restore(); waxedS = wg.get();
+
+  revealP = createGraphics(W,H); revealP.pixelDensity(1);
+  cleanG  = createGraphics(W,H); cleanG.pixelDensity(1);
+  waxG    = createGraphics(W,H); waxG.pixelDensity(1);
+
+  if (window.Path2D) handPaths = HAND_PATHS.map(d => new Path2D(d));
+  initAmbient();
+  gotoStage(0);
+  const fd = document.getElementById('fade'); if (fd) requestAnimationFrame(()=> fd.style.opacity = 0);
+
+  try {
+    video = createCapture(VIDEO); video.size(detW, detH); video.hide();
+    if (handPose && handPose.detectStart) handPose.detectStart(video, gotHands);
+  } catch(e){ console.warn('camera init failed:', e); }
+}
+function gotHands(r){ hands = r || []; }
+
+function gotoStage(s){
+  stage = s; stageStart = millis(); stageElapsed = 0;
+  if (s === 0) resetSieve();
+  else if (s === 1) resetCast();
+  else if (s === 2) resetPolish();
+  else if (s === 3) resetSeal();
+}
+
+function draw(){
+  background(6,6,7);                                   // 整屏底色(含画框外边距)
+  updateHand();
+  if ((stage===0 || stage===1) && handActive()) stageElapsed += deltaTime;   // 开始互动才计时
+
+  // 待机 / 吸引 状态推进
+  let idle = (millis() - lastSeen) > IDLE_MS;
+  attract = lerp(attract, idle ? 1 : 0, idle ? 0.03 : 0.14);
+  if (attract > 0.85) attractDeep = true;
+  if (handActive() && attractDeep){ gotoStage(0); attractDeep = false; }   // 醒来重启流程
+
+  // —— 所有内容裁剪在 16:9 白框之内:碎石 / 手 / 图案都不越界 ——
+  drawingContext.save();
+  drawingContext.beginPath();
+  drawingContext.rect(FM, FM, W - 2*FM, H - 2*FM);
+  drawingContext.clip();
+  switch (stage){
+    case 0: drawSieve();  if (stageElapsed > STAGE_MS) gotoStage(1); break;
+    case 1: drawCast();   if (stageElapsed > STAGE_MS) gotoStage(2); break;
+    case 2: drawPolish(); break;   // 内部完成后 gotoStage(3)
+    case 3: drawSeal();   break;   // 内部完成后 gotoStage(0)
+  }
+  drawHandCursor();   // 线描手 + 辉光
+  drawHUD();          // 标题 / 进度 / 状态 / 摄像头(框内)
+  drawAttract(attract);
+  drawingContext.restore();
+
+  drawFrame();        // 16:9 白框边线(完整,不裁剪)
+
+  // 久无人:退回讲故事入口,闭合动线
+  if (attract > 0.97){ if (abandonStart < 0) abandonStart = millis();
+    else if (millis() - abandonStart > ABANDON_MS) fadeGo('speak_portrait.html'); }
+  else abandonStart = -1;
+}
+
+// ====================== 手部输入(共用)======================
+function handCentroid(){
+  if (!video) return null;
+  if (!(hands.length>0 && hands[0].keypoints && hands[0].keypoints.length)) return null;
+  let kps = hands[0].keypoints, sx=0, sy=0; for (let k of kps){ sx+=k.x; sy+=k.y; }
+  let vw=(video.elt&&video.elt.videoWidth)?video.elt.videoWidth:detW,
+      vh=(video.elt&&video.elt.videoHeight)?video.elt.videoHeight:detH;
+  return { nx: constrain((sx/kps.length)/vw,0,1), ny: constrain((sy/kps.length)/vh,0,1) };
+}
+function updateHand(){
+  let c = handCentroid();
+  if (c){
+    let mx = 1-c.nx, my = c.ny;
+    if (!camBox) camBox = { minx:mx-SEEDX, maxx:mx+SEEDX, miny:my-SEEDY, maxy:my+SEEDY };
+    else { camBox.minx=min(camBox.minx,mx); camBox.maxx=max(camBox.maxx,mx);
+           camBox.miny=min(camBox.miny,my); camBox.maxy=max(camBox.maxy,my); }
+    fx = constrain((mx-camBox.minx)/max(camBox.maxx-camBox.minx,0.001),0,1);
+    fy = constrain((my-camBox.miny)/max(camBox.maxy-camBox.miny,0.001),0,1);
+    let efx = constrain((fx-0.5)*1.4+0.5, 0, 1), efy = constrain((fy-0.5)*1.4+0.5, 0, 1);
+    let tx = lerp(L-24, R+24, efx), ty = lerp(T-24, B+24, efy);
+    handPx = (lastSeen<0)?tx:lerp(handPx,tx,0.4); handPy = (lastSeen<0)?ty:lerp(handPy,ty,0.4);
+    if (prevHand){ handSpeed = lerp(handSpeed, dist(handPx,handPy,prevHand.x,prevHand.y), 0.3); }
+    prevHand = { x:handPx, y:handPy }; lastSeen = millis();
+  } else { handSpeed = lerp(handSpeed, 0, 0.2); }
+}
+function handActive(){ return (millis()-lastSeen) < 500; }
+function keyPressed(){
+  if (key==='r'||key==='R') camBox = null;
+  if (key==='c'||key==='C') showCam = !showCam;
+}
+
+// ================= ① 筛石 =================
+function resetSieve(){ bowl=[]; sair=[]; bcx=W/2; prevBcx=W/2; for (let i=0;i<90;i++) seedBowl(); }
+function inE(rx,ry,m){ return sq(rx/(SRX-m))+sq(ry/(SRY-m))<=1; }
+function chip(x,y,sz,st){ let n=floor(random(3,8)),a0=random(TWO_PI),v=[];
+  for(let k=0;k<n;k++){let a=a0+(k/n)*TWO_PI+random(-0.55,0.55),rr=sz*(0.6+random(0.5));
+    v.push({x:cos(a)*rr,y:sin(a)*rr});}
+  return {x,y,vx:random(-0.4,0.4),vy:0.3+random(0.4),sz,rot:random(TWO_PI),
+          spin:random(-0.16,0.16),base:PAL[floor(random(PAL.length))],sf:0.78+random(0.34),
+          verts:v,state:st,rx:0,ry:0}; }
+function seedBowl(){ let c=chip(0,0,random(3,12),1),rx,ry;
+  do{rx=random(-SRX+14,SRX-14);ry=random(-SRY+10,SRY-10);}while(!inE(rx,ry,0));
+  c.rx=rx;c.ry=ry; bowl.push(c); }
+function drawSieve(){
+  let t = frameCount, idle = sin(t*0.18)*10, sh = handActive()?(fx-0.5):0;
+  let target = W/2 + idle + sh*2*SHAKE;
+  prevBcx = bcx; bcx = lerp(bcx, target, 0.45); svel = bcx-prevBcx;
+  // 上方倾倒(在画面上半部宽幅散落,落入筛盆)
+  let inc=0; for(let c of sair) if(c.state===0) inc++;
+  if (bowl.length+inc<SCAP && random()<0.62)
+    sair.push(chip(random(W*0.24,W*0.76),-20,random(3,12),0));
+  let shake = constrain(abs(svel)*0.02,0,0.06);
+  for (let i=bowl.length-1;i>=0;i--){ let c=bowl[i],ag=1+abs(svel)*0.35;
+    c.rx+=random(-1.1,1.1)*ag+0.06*sin(t*0.18); c.ry+=random(-0.8,0.8)*ag;
+    if(!inE(c.rx,c.ry,8)){c.rx*=0.95;c.ry*=0.95;} c.rot+=c.spin*0.4;
+    let good=(c.sz>=SZMIN&&c.sz<=SZMAX);
+    if(!good && random()<0.012+shake){ c.x=bcx+c.rx;c.y=SBCY+c.ry;c.vy=0.6;
+      c.vx=random(-0.6,0.6);c.state=2; sair.push(c); bowl.splice(i,1);} }
+  for (let i=sair.length-1;i>=0;i--){ let c=sair[i]; c.vy+=G_S;c.y+=c.vy;c.x+=c.vx;c.rot+=c.spin;
+    if(c.state===0){ if(c.y>=SBCY){let rx=constrain(c.x-bcx,-SRX+12,SRX-12),
+      ry=random(-SRY+12,SRY-12)*0.5; if(!inE(rx,ry,0))ry*=0.4; c.rx=rx;c.ry=ry;c.state=1;
+      sair.splice(i,1); if(bowl.length<SCAP)bowl.push(c);} }
+    else { c.vx+=random(-0.05,0.05); if(c.y>H+40) sair.splice(i,1); } }
+  // 筛盆(网格)
+  noFill(); strokeWeight(1); stroke(INK[0],INK[1],INK[2],70);
+  arc(bcx,SBCY,SRX*2,SRY*2,PI,TWO_PI,OPEN);
+  stroke(INK[0],INK[1],INK[2],26);
+  for(let x=bcx-SRX+13;x<bcx+SRX;x+=13){let tt=(x-bcx)/SRX;
+    if(abs(tt)<1){let dy=SRY*sqrt(1-tt*tt);line(x,SBCY-dy,x,SBCY+dy);}}
+  for(let y=SBCY-SRY+13;y<SBCY+SRY;y+=13){let tt=(y-SBCY)/SRY;
+    if(abs(tt)<1){let dx=SRX*sqrt(1-tt*tt);line(bcx-dx,y,bcx+dx,y);}}
+  for(let c of sair) if(c.state===2) drawChip(c,c.x,c.y);
+  for(let c of bowl){c.x=bcx+c.rx;c.y=SBCY+c.ry;drawChip(c,c.x,c.y);}
+  noFill(); strokeWeight(2); stroke(INK[0],INK[1],INK[2],150);
+  arc(bcx,SBCY,SRX*2,SRY*2,0,PI,OPEN);
+  strokeWeight(1); stroke(INK[0],INK[1],INK[2],60);
+  arc(bcx,SBCY+SSAG,SRX*2,SRY*2,radians(20),radians(160),OPEN);
+  for(let c of sair) if(c.state===0) drawChip(c,c.x,c.y);
+}
+
+// ================= ② 浇筑 =================
+function resetCast(){ cement=[]; cchips=[]; spd=SPD_MIN;
+  for(let i=0;i<180;i++) cement.push(mkP(random(20,MOLD-10),false));
+  for(let i=0;i<200;i++) cchips.push(mkP(random(20,MOLD-14),true)); }
+function mkP(r,stone){ let p={r,stone,th:random(TWO_PI),ph:random(TWO_PI),er:r};
+  if(stone){ p.sz=random(4,10);p.rot=random(TWO_PI);p.spin=random(-0.05,0.05);
+    p.base=PAL[floor(random(PAL.length))];p.sf=0.80+random(0.30);
+    let n=floor(random(3,8)),a0=random(TWO_PI);p.verts=[];
+    for(let k=0;k<n;k++){let a=a0+(k/n)*TWO_PI+random(-0.55,0.55),rr=p.sz*(0.6+random(0.5));
+      p.verts.push({x:cos(a)*rr,y:sin(a)*rr});} }
+  else { p.half=random(0.18,0.5); p.w=random(16,34); } return p; }
+function drawCast(){
+  let nrm = constrain(handSpeed/SPD_REF,0,1);
+  spd = lerp(spd, SPD_MIN + nrm*(SPD_MAX-SPD_MIN), 0.08);
+  for (let p of cement){ updP(p); showP(p); }
+  for (let p of cchips){ updP(p); showP(p); }
+  noFill(); stroke(INK[0],INK[1],INK[2],36); strokeWeight(1);
+  ellipse(CX,CY,MOLD*2,MOLD*2*SQUASH);
+}
+function updP(p){ p.th += spd*90.0/(p.r+50); p.er = p.r + sin(frameCount*0.012+p.ph)*7;
+  if(p.stone) p.rot+=p.spin; }
+function showP(p){
+  if (p.stone){ let x=CX+p.er*cos(p.th),y=CY+p.er*sin(p.th)*SQUASH;
+    push();translate(x,y);rotate(p.rot);
+    noStroke(); fill(p.base[0]*p.sf,p.base[1]*p.sf,p.base[2]*p.sf,230);
+    beginShape(); for(let v of p.verts) vertex(v.x,v.y); endShape(CLOSE); pop(); }
+  else { noFill(); stroke(CEM[0],CEM[1],CEM[2],16); strokeWeight(p.w);
+    arc(CX,CY,p.er*2,p.er*2*SQUASH,p.th-p.half,p.th+p.half,OPEN); }
+}
+
+// ================= ③ 打磨 =================
+function resetPolish(){ revealP.clear(); polPhase=0; polFin=0; polCov=0; }
+function drawPolish(){
+  image(dullP,0,0); image(revealP,0,0);
+  if (polPhase===0){
+    if (handActive()){ let hx=constrain(handPx,L,R), hy=constrain(handPy,T,B);
+      stampInto(revealP,baseSlab,hx,hy); }
+    if (frameCount%18===0){ polCov=coverage(revealP); if(polCov>0.90) polPhase=1; }
+  } else if (polPhase===1){ fillWhole(revealP,baseSlab); polFin=0; polPhase=2; }
+  else { sheen(polFin); polFin+=0.012; if(polFin>1) gotoStage(3); }
+  noFill(); stroke(INK[0],INK[1],INK[2],90); strokeWeight(2); rect(L,T,R-L,B-T,RAD);
+}
+
+// ================= ④ 打蜡密封 =================
+function resetSeal(){ cleanG.clear(); waxG.clear(); sealPhase=0; sealFin=0;
+  covWash=0; covWax=0; drops=[]; }
+function drawSeal(){
+  image(dustyS,0,0); image(cleanG,0,0); image(waxG,0,0);
+  let showSpray=false, hx=0, hy=0;
+  if (sealPhase<2 && handActive()){ hx=constrain(handPx,L,R); hy=constrain(handPy,T,B); }
+  if (sealPhase===0){
+    if (handActive()){ stampInto(cleanG,baseSlab,hx,hy);
+      for(let i=0;i<9;i++) drops.push([hx+random(-10,10),hy-54,random(-3,3),random(2.0,5.0),1.0]);
+      showSpray=true; }
+    if (frameCount%18===0){ covWash=coverage(cleanG); if(covWash>0.90) sealPhase=1; }
+  } else if (sealPhase===1){
+    if (handActive()){ stampInto(waxG,waxedS,hx,hy); }
+    if (frameCount%18===0){ covWax=coverage(waxG);
+      if(covWax>0.90){ fillWhole(waxG,waxedS); sealFin=0; sealPhase=2; } }
+  } else { sheen(sealFin); sealFin+=0.012; if(sealFin>1) fadeGo('generating_portrait.html'); }
+  drawDrops();
+  noFill(); stroke(INK[0],INK[1],INK[2],90); strokeWeight(2); rect(L,T,R-L,B-T,RAD);
+  if (showSpray) wetGleam(hx,hy);
+}
+
+// ====================== 共用绘制工具 ======================
+function polyAt(g,cx,cy,sz){ let n=floor(random(3,8)),a0=random(TWO_PI); g.beginShape();
+  for(let k=0;k<n;k++){let a=a0+(k/n)*TWO_PI+random(-0.5,0.5),rr=sz*(0.6+random(0.5));
+    g.vertex(cx+cos(a)*rr,cy+sin(a)*rr);} g.endShape(CLOSE); }
+function drawChip(c,x,y){ push();translate(x,y);rotate(c.rot); noStroke();
+  fill(c.base[0]*c.sf,c.base[1]*c.sf,c.base[2]*c.sf);
+  beginShape(); for(let v of c.verts) vertex(v.x,v.y); endShape(CLOSE); pop(); }
+function stampInto(dst,src,x,y){ let ctx=dst.drawingContext; ctx.save();ctx.beginPath();
+  ctx.arc(x,y,PAINT,0,Math.PI*2);ctx.clip(); dst.image(src,0,0); ctx.restore(); }
+function fillWhole(dst,src){ let ctx=dst.drawingContext; ctx.save();ctx.beginPath();
+  if(ctx.roundRect)ctx.roundRect(L,T,R-L,B-T,RAD);else ctx.rect(L,T,R-L,B-T);
+  ctx.clip(); dst.image(src,0,0); ctx.restore(); }
+function coverage(g){ let pol=0,tot=0; for(let gy=T+8;gy<B;gy+=18)for(let gx=L+8;gx<R;gx+=18){
+  tot++; if(g.get(gx,gy)[3]>20)pol++;} return tot?pol/tot:0; }
+function sheen(t){   // t 0..1,沿石板对角扫光
+  let sweep = lerp(L-140, R+140, t);
+  blendMode(SCREEN); let ctx=drawingContext; ctx.save(); ctx.beginPath();
+  if(ctx.roundRect)ctx.roundRect(L,T,R-L,B-T,RAD);else ctx.rect(L,T,R-L,B-T); ctx.clip();
+  stroke(255,255,255,16); strokeWeight(130); line(sweep,T-180,sweep-300,B+180);
+  stroke(255,255,255,30); strokeWeight(44);  line(sweep,T-180,sweep-300,B+180);
+  stroke(255,255,255,55); strokeWeight(14);  line(sweep,T-180,sweep-300,B+180);
+  ctx.restore(); blendMode(BLEND);
+}
+function drawDrops(){ drawingContext.save();drawingContext.beginPath();
+  drawingContext.rect(L,T,R-L,B-T);drawingContext.clip();
+  for(let i=drops.length-1;i>=0;i--){let p=drops[i];p[3]+=0.45;p[0]+=p[2];p[1]+=p[3];p[4]-=0.035;
+    if(p[4]<=0||p[1]>B){drops.splice(i,1);continue;}
+    stroke(WATER[0],WATER[1],WATER[2],p[4]*230);strokeWeight(2.4);
+    line(p[0],p[1],p[0],p[1]+min(p[3]*1.4,16));}
+  drawingContext.restore(); noStroke(); }
+function wetGleam(x,y){ drawingContext.save();drawingContext.beginPath();
+  drawingContext.rect(L,T,R-L,B-T);drawingContext.clip(); noStroke();
+  fill(WATER[0],WATER[1],WATER[2],40);ellipse(x,y,150,58);
+  fill(255,255,255,30);ellipse(x-16,y-8,60,26); drawingContext.restore(); }
+
+// ====================== 线描手 + 辉光 ======================
+function drawGlow(x,y,r){
+  noStroke();
+  for(let i=5;i>=1;i--){ fill(GLOW[0],GLOW[1],GLOW[2], 14); ellipse(x,y, r*i*0.85, r*i*0.85); }
+  fill(255,240,200, 220); ellipse(x,y, r*0.5, r*0.5);
+}
+function rrect(x,y,w,h,r){ rect(x,y,w,h,r); }   // rectMode(CENTER) 下使用
+function drawLineHand(cx, cy){
+  let bob = sin(frameCount*0.06)*2, active = handActive();
+  push(); translate(cx, cy+bob); drawGlow(0,0,26); pop();   // 指尖辉光
+  if(!handPaths) return;
+  const S = 1.4, AX = 52, AY = 4;                            // 锚点:指尖中心
+  push();
+  translate(cx, cy+bob); scale(S); translate(-AX, -AY);
+  let g = drawingContext;
+  g.lineWidth = 1.8; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.strokeStyle = `rgba(${INK[0]},${INK[1]},${INK[2]},${active?0.9:0.45})`;
+  for(let p of handPaths) g.stroke(p);
+  pop();
+}
+function waterCan(x,y){            // ③ 倒角方块 + 一条把手弧线
+  push(); rectMode(CENTER); noFill();
+  stroke(INK[0],INK[1],INK[2],210); strokeWeight(2.6); strokeJoin(ROUND);
+  rect(x, y+6, 74, 58, 14);                                   // 壶身(倒角方块)
+  arc(x, y-22, 46, 38, PI, TWO_PI);                           // 把手(一条弧线)
+  rectMode(CORNER); pop();
+}
+function waxBlock(x,y){           // ③ 蜡色填充方块,直接当光标去擦
+  push(); rectMode(CENTER);
+  noStroke(); fill(WAX[0],WAX[1],WAX[2],170); rect(x, y, 80, 64, 14);
+  noFill(); stroke(WAX[0],WAX[1],WAX[2],235); strokeWeight(2.6); rect(x, y, 80, 64, 14);
+  rectMode(CORNER); pop();
+}
+function drawHandCursor(){
+  if(!handActive()) return;
+  let hx = constrain(handPx, FM+30, W-FM-30);
+  let hy = constrain(handPy, FM+30, H-FM-30);
+  if(stage===3){                                              // 密封:工具即光标
+    drawGlow(hx, hy, 22);
+    if(sealPhase===0)      waterCan(hx, hy);
+    else if(sealPhase===1) waxBlock(hx, hy);
+    else                   drawLineHand(hx, hy);              // 扫光阶段显示手
+    return;
+  }
+  if(stage===2){                                              // 打磨:显示笔刷范围
+    fill(0,0,0,120); stroke(INK[0],INK[1],INK[2],150); strokeWeight(2.6); ellipse(hx,hy,PAINT*2,PAINT*2);
+  }
+  drawLineHand(hx, hy);                                       // 筛/浇/磨:线描手跟随真实手
+}
+
+// ====================== 边框 ======================
+function drawFrame(){
+  noFill(); stroke(INK[0],INK[1],INK[2],170); strokeWeight(1.5);
+  rect(FM, FM, W-2*FM, H-2*FM);
+}
+
+// ====================== 待机 / 吸引 ======================
+function mkAmbient(y){
+  let sz=random(4,12), n=floor(random(3,7)), a0=random(TWO_PI), v=[];
+  for(let k=0;k<n;k++){ let a=a0+k/n*TWO_PI+random(-0.5,0.5), rr=sz*(0.6+random(0.5)); v.push([cos(a)*rr,sin(a)*rr]); }
+  return { x:random(FM+20,W-FM-20), y, sz, verts:v, rot:random(TWO_PI), spin:random(-0.01,0.01),
+           vy:-random(0.15,0.5), base:PAL[floor(random(PAL.length))], sf:0.7+random(0.4) };
+}
+function initAmbient(){ ambient=[]; for(let i=0;i<42;i++) ambient.push(mkAmbient(random(H))); }
+function drawAttract(level){
+  if(level <= 0.004) return;
+  noStroke(); fill(6,6,7, 150*level); rect(0,0,W,H);          // 静面纱
+  for(let c of ambient){
+    c.y += c.vy; c.rot += c.spin; if(c.y < -20){ c.y = H+20; c.x = random(FM+20,W-FM-20); }
+    push(); translate(c.x,c.y); rotate(c.rot); noStroke();
+    fill(c.base[0]*c.sf, c.base[1]*c.sf, c.base[2]*c.sf, 120*level);
+    beginShape(); for(let v of c.verts) vertex(v[0],v[1]); endShape(CLOSE); pop();
+  }
+  let pulse = 0.5+0.5*sin(frameCount*0.05), aa = level*(0.62+0.38*pulse);
+  textAlign(CENTER,CENTER); noStroke();
+  fill(INK[0],INK[1],INK[2], 240*aa); textSize(42); textStyle(BOLD); setLS("2px");
+  text("举手开始", W/2, H*0.45);
+  textStyle(NORMAL); setLS("5px"); fill(INK[0],INK[1],INK[2],205*aa); textSize(16);
+  text("RAISE YOUR HAND TO BEGIN", W/2, H*0.45+46); setLS("0px");
+  fill(INK[0],INK[1],INK[2],150*aa); textSize(14.5);
+  text("把手伸到镜头前,镜头会跟随你的手", W/2, H*0.45+82);
+  textAlign(LEFT,BASELINE);
+}
+function fadeGo(url){
+  if(leaving) return; leaving = true;
+  const fd = document.getElementById('fade');
+  if(fd){ fd.style.opacity = 1; setTimeout(()=> location.href = url, 800); }
+  else location.href = url;
+}
+
+// ====================== HUD ======================
+function drawHUD(){
+  let s = STEPS[stage];
+  let x = FM + 34, y = FM + 56;
+  textAlign(LEFT, BASELINE); noStroke();
+
+  // STEP n
+  fill(INK[0],INK[1],INK[2],235); textSize(18); textStyle(BOLD);
+  setLS("1px"); text(s.n, x, y); textStyle(NORMAL);
+  // 英文(间隔大写)
+  y += 32; textSize(15); fill(INK[0],INK[1],INK[2],215);
+  setLS("3px"); text(s.en, x, y);
+  // 中文
+  setLS("0px"); y += 30; textSize(14.5); fill(INK[0],INK[1],INK[2],150);
+  let zh = s.zh;
+  if (stage === 3) zh = (sealPhase === 0) ? "① 冲洗:移动手用喷壶冲掉浮灰"
+                     : (sealPhase === 1) ? "② 打蜡:移动手为石面打蜡封层" : "密封完成,正在生成…";
+  text(zh, x, y);
+
+  // 状态点
+  y += 34; let active = handActive();
+  let dotC = active ? color(150,220,140) : (modelReady ? color(220,180,90) : color(160,160,160));
+  fill(dotC); circle(x+4, y-5, 9);
+  fill(INK[0],INK[1],INK[2],150); textSize(13.5);
+  let st = active ? "Tracking hand" : (modelReady ? "Searching for hand…" : "Loading model…");
+  text(st, x+20, y);
+
+  // 进度条(居中,胶囊式)
+  let prog = 0;
+  if (stage===0||stage===1) prog = constrain(stageElapsed/STAGE_MS,0,1);
+  else if (stage===2)       prog = (polPhase<2)? polCov : polFin;
+  else                      prog = (sealPhase===0)? covWash : (sealPhase===1)? covWax : sealFin;
+  let bw=380, bh=15, bx=W/2-bw/2, by=H*0.72;
+  noFill(); stroke(INK[0],INK[1],INK[2],200); strokeWeight(1.5); rect(bx,by,bw,bh,bh/2);
+  noStroke(); fill(INK[0],INK[1],INK[2],235);
+  let fw = max(0,(bw-6)*constrain(prog,0,1)); if(fw>0) rect(bx+3,by+3,fw,bh-6,(bh-6)/2);
+
+  // 底部提示
+  fill(INK[0],INK[1],INK[2],90); textSize(12.5); setLS("0.5px");
+  text("R 重新校准  ·  C 显隐摄像头", x, H-FM-30); setLS("0px");
+
+  // 摄像头预览(小、暗、可隐藏)
+  if (showCam && video){
+    let pw=160,ph=120,px=W-FM-34-pw,py=H-FM-34-ph;
+    push(); translate(px+pw,py); scale(-1,1); tint(255,150); image(video,0,0,pw,ph); pop(); noTint();
+    noFill(); stroke(INK[0],INK[1],INK[2],70); strokeWeight(1); rect(px,py,pw,ph);
+    if (camBox){ let bx1=px+constrain(camBox.minx,0,1)*pw,bx2=px+constrain(camBox.maxx,0,1)*pw,
+                     by1=py+constrain(camBox.miny,0,1)*ph,by2=py+constrain(camBox.maxy,0,1)*ph;
+      noFill(); stroke(120,200,120,170); strokeWeight(1); rect(bx1,by1,bx2-bx1,by2-by1); }
+    let cc = handCentroid();
+    if (cc){ let mx=px+pw-cc.nx*pw,my=py+cc.ny*ph; noStroke(); fill(255,90,80); circle(mx,my,9); }
+    else { noStroke(); fill(INK[0],INK[1],INK[2],70); textSize(11); textAlign(CENTER);
+      text("把手伸到摄像头前", px+pw/2, py+ph/2); textAlign(LEFT); }
+  }
+}
+function setLS(v){ if('letterSpacing' in drawingContext) drawingContext.letterSpacing = v; }
+</script>
+</body>
+</html>
